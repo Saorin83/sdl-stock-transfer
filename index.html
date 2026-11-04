@@ -286,7 +286,7 @@ const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const EMAILJS_SERVICE_ID = "service_fy9upjt";
 const EMAILJS_TEMPLATE_ID = "template_0qavueu";
 const EMAILJS_PUBLIC_KEY = "UEUmsWfdfOzMKqwsQ";
-const NOTIFY_REQUEST_EMAIL = "fb@southerndiscoveries.co.nz";   // notified when a request is placed
+const NOTIFY_REQUEST_EMAIL = "fb@southerndiscoveries.co.nz,Noah.Hislop@southerndiscoveries.co.nz";   // notified when a request is placed
 const NOTIFY_COMPLETED_EMAIL = "finance@southerndiscoveries.co.nz"; // notified when a transfer is completed (ready to export)
 
 const emailjsReady = ![EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, EMAILJS_PUBLIC_KEY].some(v => !v || v.startsWith("YOUR_"));
