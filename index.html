@@ -283,9 +283,9 @@ const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
    1. Create a free account at emailjs.com and connect your Outlook.
    2. Create one email template with variables: to_email, subject, message.
    3. Paste your Service ID, Template ID and Public Key below. */
-const EMAILJS_SERVICE_ID = "YOUR_SERVICE_ID";
-const EMAILJS_TEMPLATE_ID = "YOUR_TEMPLATE_ID";
-const EMAILJS_PUBLIC_KEY = "YOUR_PUBLIC_KEY";
+const EMAILJS_SERVICE_ID = "service_fy9upjt";
+const EMAILJS_TEMPLATE_ID = "template_0qavueu";
+const EMAILJS_PUBLIC_KEY = "UEUmsWfdfOzMKqwsQ";
 const NOTIFY_REQUEST_EMAIL = "fb@southerndiscoveries.co.nz";   // notified when a request is placed
 const NOTIFY_COMPLETED_EMAIL = "finance@southerndiscoveries.co.nz"; // notified when a transfer is completed (ready to export)
 
@@ -700,8 +700,8 @@ async function submitTransfer(){
 
   sendNotification(
     NOTIFY_REQUEST_EMAIL,
-    `New stock transfer request${fromLocs.length > 1 ? "s" : ""} to ${toLoc}`,
-    `${summaries.join(", ")} — requested by ${byWho || "someone"} for ${fmtDateNZ(date)}. Notes: ${notes || "(none)"}. Open the Stock Transfer app > Pending Requests to review.`
+    `New request on the Stock Transfer app — ${toLoc}`,
+    `There is a new request on the Stock Transfer app: ${summaries.join(", ")} to ${toLoc}, requested by ${byWho || "someone"} for ${fmtDateNZ(date)}. Notes: ${notes || "(none)"}. Please open the Stock Transfer app and go to Pending Requests to review it.`
   );
 
   document.getElementById("byWho").value = "";
@@ -806,8 +806,8 @@ async function completePending(transferId){
 
   sendNotification(
     NOTIFY_COMPLETED_EMAIL,
-    `Stock transfer completed — ${t.from_location} to ${t.to_location}`,
-    `${t.lines.length} item(s) sent from ${t.from_location} to ${t.to_location} on ${fmtDateNZ(t.transfer_date)}, completed by ${staffName}. Ready to export in Transfer History.`
+    `New export file available on the Stock Transfer app — ${t.from_location} to ${t.to_location}`,
+    `There is a new export file available on the Stock Transfer app: ${t.lines.length} item(s) sent from ${t.from_location} to ${t.to_location} on ${fmtDateNZ(t.transfer_date)}, completed by ${staffName}. Please open the Stock Transfer app and go to Transfer History to export the CSV.`
   );
 
   pendingCache = pendingCache.filter(x => x.id !== transferId);
