@@ -905,6 +905,14 @@ function renderHistoryList(){
     <div class="btn-row" style="margin-top:0;margin-bottom:16px;">
       <button class="btn secondary full" id="exportBtn" type="button">Export CSV (${filtered.length})</button>
     </div>
+    <div class="card" id="bulkBar">
+      <div style="font-size:12px;color:#666;margin-bottom:8px;">Tick completed transfers you've exported, then delete them in one go. Pending and declined transfers can't be bulk deleted.</div>
+      <div class="btn-row" style="margin-top:0;">
+        <button class="btn outline small" id="selectAllBtn" type="button">Select all completed shown</button>
+        <button class="btn outline small" id="clearSelBtn" type="button">Clear</button>
+        <button class="btn small" id="bulkDeleteBtn" type="button">Delete selected (${[...historySelected].filter(id => historyCache.some(t => t.id === id)).length})</button>
+      </div>
+    </div>
     <div id="listArea"></div>
   `;
 
@@ -912,6 +920,12 @@ function renderHistoryList(){
     document.getElementById(id).addEventListener("change", renderHistoryList);
   });
   document.getElementById("exportBtn").onclick = () => exportCsv(filtered);
+  document.getElementById("selectAllBtn").onclick = () => {
+    filtered.filter(t => t.status === "completed").forEach(t => historySelected.add(t.id));
+    renderHistoryList();
+  };
+  document.getElementById("clearSelBtn").onclick = () => { historySelected.clear(); renderHistoryList(); };
+  document.getElementById("bulkDeleteBtn").onclick = bulkDeleteSelected;
 
   const listArea = document.getElementById("listArea");
   if(filtered.length === 0){
@@ -929,7 +943,8 @@ function renderHistoryList(){
     return `
     <div class="transfer-card" id="card-${t.id}">
       <div class="head" data-toggle="${t.id}">
-        <div>
+        ${t.status === "completed" ? `<input type="checkbox" class="sel-box" data-sel="${t.id}" ${historySelected.has(t.id) ? "checked" : ""} style="width:20px;height:20px;flex:none;" />` : ""}
+        <div style="flex:1;">
           <div class="route">${escapeHtml(t.from_location)} &rarr; ${escapeHtml(t.to_location)} ${statusPill(t.status)}</div>
           <div class="meta">${fmtDateNZ(t.transfer_date)} ${t.transferred_by ? "· requested by " + escapeHtml(t.transferred_by) : ""} · ${t.lines.length} item(s)</div>
           ${t.completed_by ? `<div class="meta">${t.status === "declined" ? "Declined" : "Completed"} by ${escapeHtml(t.completed_by)}</div>` : ""}
@@ -965,6 +980,13 @@ function renderHistoryList(){
       document.getElementById("card-" + el.dataset.toggle).classList.toggle("open");
     });
   });
+  listArea.querySelectorAll(".sel-box").forEach(box => {
+    box.addEventListener("click", (e) => e.stopPropagation());
+    box.addEventListener("change", (e) => {
+      if(e.target.checked) historySelected.add(e.target.dataset.sel); else historySelected.delete(e.target.dataset.sel);
+      document.getElementById("bulkDeleteBtn").textContent = `Delete selected (${[...historySelected].filter(id => historyCache.some(t => t.id === id)).length})`;
+    });
+  });
   listArea.querySelectorAll("[data-delete]").forEach(el => {
     el.addEventListener("click", async (e) => {
       e.stopPropagation();
@@ -976,6 +998,26 @@ function renderHistoryList(){
       renderHistoryList();
     });
   });
+}
+
+// Bulk delete of completed transfers, protected by a password.
+// NOTE: the app has no logins, so this password lives in the page code - it
+// guards against accidental deletes, it is not real security.
+const BULK_DELETE_PASSWORD = "Pride#01";
+let historySelected = new Set();
+
+async function bulkDeleteSelected(){
+  const ids = [...historySelected].filter(id => historyCache.some(t => t.id === id && t.status === "completed"));
+  if(ids.length === 0){ alert("Tick at least one completed transfer first."); return; }
+  const pw = prompt(`Delete ${ids.length} completed transfer(s)? This can't be undone.\n\nMake sure you've exported them first. Enter the password to continue:`);
+  if(pw === null) return;
+  if(pw !== BULK_DELETE_PASSWORD){ alert("Incorrect password. Nothing was deleted."); return; }
+  const { error } = await sb.from("stock_transfers").delete().in("id", ids);
+  if(error){ alert("Could not delete: " + error.message); return; }
+  historyCache = historyCache.filter(t => !ids.includes(t.id));
+  ids.forEach(id => historySelected.delete(id));
+  renderHistoryList();
+  alert(`Deleted ${ids.length} completed transfer(s).`);
 }
 
 function exportCsv(transfers){
