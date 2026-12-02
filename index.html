@@ -632,7 +632,8 @@ async function renderNewTransfer(){
         ${DEPARTMENTS.map(d => `<button type="button" class="chip ${browseDept === d ? "on" : ""}" data-dept="${d}">${d}</button>`).join("")}
         <button type="button" class="chip ${browseDept === "" ? "on" : ""}" data-dept="">All items</button>
       </div>
-      <input type="text" class="search-box" id="browseSearch" placeholder="Search by name…" autocomplete="off" style="margin-top:12px;margin-bottom:8px;" />
+      <div style="font-size:12px;color:#666;margin-top:10px;">Can't find an item? Tap <b>All items</b>, or type its name below.</div>
+      <input type="text" class="search-box" id="browseSearch" placeholder="Search by name…" autocomplete="off" style="margin-top:6px;margin-bottom:8px;" />
       <div id="browseList"></div>
     </div>
 
