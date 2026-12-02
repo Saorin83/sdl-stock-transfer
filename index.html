@@ -255,6 +255,25 @@
   .empty-state{text-align:center;color:#888;padding:30px 10px;font-size:14px;}
   .save-hint{font-size:11px;color:#12684a;margin-left:4px;}
   .totals{font-size:13px;color:#666;margin-top:8px;}
+  .chips{display:flex;gap:8px;flex-wrap:wrap;}
+  .chip{border:2px solid var(--sd-red);background:#fff;color:var(--sd-red);border-radius:20px;padding:9px 18px;font-size:15px;font-weight:700;cursor:pointer;}
+  .chip.on{background:var(--sd-red);color:#fff;}
+  .bgroup{border:1px solid var(--border);border-radius:8px;margin-bottom:10px;background:#fbfaf8;overflow:hidden;}
+  .bgroup.fav{border-color:var(--bobscove);border-width:2px;}
+  .bgroup-h, .bgroup > summary{padding:11px 12px;font-weight:700;font-size:14px;cursor:pointer;background:#f1efeb;}
+  .bgroup.fav .bgroup-h{background:#e4f7f1;cursor:default;}
+  .bgroup .cnt{font-weight:400;color:#888;font-size:12px;margin-left:4px;}
+  .br{padding:10px 12px;border-top:1px solid var(--border);}
+  .br.in-cart{background:#eef9f6;}
+  .br-top{display:flex;align-items:center;justify-content:space-between;gap:10px;}
+  .br-name{flex:1;font-size:14px;font-weight:600;}
+  .br-meta{font-size:11px;color:#888;font-weight:400;margin-top:2px;}
+  .br-ctl{display:flex;align-items:center;gap:6px;flex:none;}
+  .br-ctl input.qty{width:62px;text-align:center;padding:8px 4px;}
+  .qb{width:38px;height:38px;border-radius:8px;border:1px solid #ccc;background:#fff;font-size:20px;line-height:1;cursor:pointer;color:var(--hector);}
+  .br-unit{margin-top:8px;font-size:12px;color:#666;}
+  .br-unit select{width:auto;padding:6px;font-size:13px;margin-left:4px;}
+  .cs-line{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);font-size:14px;}
 </style>
 </head>
 <body>
@@ -304,7 +323,7 @@ async function sendNotification(toEmail, subject, message){
 }
 
 /* ================= STATIC DATA ================= */
-const TO_LOCATIONS = ["Bowen", "Pride", "Spirit", "Stirling", "Cafe", "Staff Kitchen"];
+const TO_LOCATIONS = ["Bowen", "Pride", "Spirit", "Stirling", "Galley POM", "Galley SOM", "Cafe", "Staff Kitchen"];
 const UNIT_SUGGESTIONS = ["Each", "Carton", "Box", "Case", "Bag", "Pack", "Kg", "Litre", "Bottle", "Can", "Tub", "Tray", "Sleeve", "Packet"];
 
 // "From" is the item's own stock category (e.g. Beverage, Dry Goods, Chemical)
@@ -447,14 +466,149 @@ async function renderHome(){
 }
 
 /* ================= NEW TRANSFER SCREEN ================= */
-function blankRow(){ return { search:"", inventory_item_id:null, inventory_id:null, description:"", unit:"", purchaseUnit:"", altUnit:"", altUnitPrice:null, unit_price:null, quantity:"", fromLoc:"" }; }
+// Requesters pick a department (Galley / Boat / All), then browse a tappable
+// list (or search by typing). Items they add collect into "Your request".
+const DEPARTMENTS = ["Galley", "Boat", "Cafe", "Chemical"];   // Cafe and Chemical are their own buttons (by stock category)
+const CAFE_GROUPS = ["Beverage", "Chemical", "SOM Coffee"];   // cafe: drinks, chemicals, coffee beans (+ milk, matched by name); rest via search / All items
+let cart = [];              // [{ id, qty, unit }]  id = inventory_items.id
+let browseDept = "";        // "", "Galley", "Boat" ("" = all items)
+let browseSearch = "";
+let favouriteIds = [];      // items this boat usually orders (from past requests)
+let favouriteBoat = "";
+
+function lsGet(k){ try{ return localStorage.getItem(k) || ""; }catch(e){ return ""; } }
+function lsSet(k, v){ try{ localStorage.setItem(k, v); }catch(e){} }
+
+function itemById(id){ return inventoryItems.find(i => i.id === id); }
+function inDept(item, dept){
+  if(!dept) return true;
+  const isChem = item.stock_group === "Chemical";
+  if(dept === "Chemical") return isChem;     // all chemicals, whatever the department
+  if(dept === "Cafe") return CAFE_GROUPS.includes(item.stock_group) || (item.stock_group === "Dairy" && /\bmilk\b/i.test(item.description || "") && !/powder|chocolate|chunk|chip/i.test(item.description || ""));   // milk = Dairy items named milk (no Buffet)
+  if(isChem) return true;                    // Galley / Boat lists also show all chemicals
+  return (item.departments || "").split(",").map(s => s.trim()).includes(dept);
+}
+
+// Valid transfer units for an item: its normal unit, plus its alt unit (with
+// price) if one is set. A fixed dropdown means the stored value always matches
+// exactly, so the $ value always calculates.
+function unitChoices(item){
+  const opts = [];
+  if(item.unit) opts.push({ value: item.unit, label: item.unit });
+  if(item.alt_unit && item.alt_unit !== item.unit){
+    const p = (item.alt_unit_price !== null && item.alt_unit_price !== undefined) ? ` ($${Number(item.alt_unit_price).toFixed(2)})` : "";
+    opts.push({ value: item.alt_unit, label: `${item.alt_unit}${p}` });
+  }
+  return opts;
+}
+
+function browseCtlHtml(item, e){
+  if(!e) return `<button type="button" class="btn small" data-act="add" data-id="${item.id}">+ Add</button>`;
+  return `<button type="button" class="qb" data-act="dec" data-id="${item.id}">&minus;</button>` +
+         `<input type="number" min="0" step="any" class="qty" data-act="qty" data-id="${item.id}" value="${e.qty}" />` +
+         `<button type="button" class="qb" data-act="inc" data-id="${item.id}">+</button>`;
+}
+
+function browseRowHtml(item){
+  const e = cart.find(c => c.id === item.id);
+  const units = unitChoices(item);
+  return `<div class="br ${e ? "in-cart" : ""}" data-row="${item.id}">
+    <div class="br-top">
+      <div class="br-name">${escapeHtml(item.description)}<div class="br-meta">${escapeHtml(item.unit || "")}</div></div>
+      <div class="br-ctl">${browseCtlHtml(item, e)}</div>
+    </div>
+    ${e && units.length > 1 ? `<div class="br-unit">Unit: <select data-act="unit" data-id="${item.id}">${units.map(o => `<option value="${escapeHtml(o.value)}" ${o.value === e.unit ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("")}</select></div>` : ""}
+  </div>`;
+}
+
+function refreshRows(id){
+  const item = itemById(id);
+  if(item){ document.querySelectorAll(`[data-row="${id}"]`).forEach(el => { el.outerHTML = browseRowHtml(item); }); }
+  renderCartSummary();
+}
+
+function renderBrowse(){
+  const box = document.getElementById("browseList");
+  if(!box) return;
+  const q = browseSearch.trim().toLowerCase();
+  // Every word typed must appear somewhere in the name, in any order
+  // ("zero coke" finds "Coke Zero"). Also matches the inventory ID.
+  const words = q.split(/\s+/).filter(Boolean);
+  const match = i => {
+    const hay = (i.description + " " + (i.inventory_id || "")).toLowerCase();
+    return words.every(w => hay.includes(w));
+  };
+  let list = inventoryItems.filter(i => !i.discontinued && inDept(i, browseDept) && match(i));
+  let note = "";
+  if(q && list.length === 0 && browseDept){
+    list = inventoryItems.filter(i => !i.discontinued && match(i));
+    if(list.length) note = `Nothing in ${browseDept} matched "${browseSearch.trim()}" — showing matches from all items.`;
+  }
+
+  let html = "";
+  if(note) html += `<div class="empty-state" style="padding:8px 0;">${escapeHtml(note)}</div>`;
+
+  if(!q && favouriteBoat){
+    const favs = favouriteIds.map(itemById).filter(i => i && !i.discontinued && inDept(i, browseDept));
+    if(favs.length){
+      html += `<div class="bgroup fav"><div class="bgroup-h">Usually ordered for ${escapeHtml(favouriteBoat)}</div>${favs.map(browseRowHtml).join("")}</div>`;
+    }
+  }
+
+  if(list.length === 0 && !note){
+    html += `<div class="empty-state">No items found.</div>`;
+  } else {
+    const byGroup = {};
+    list.forEach(i => { (byGroup[i.stock_group || "Other"] = byGroup[i.stock_group || "Other"] || []).push(i); });
+    Object.keys(byGroup).sort().forEach(g => {
+      html += `<details class="bgroup" ${q ? "open" : ""}><summary>${escapeHtml(g)} <span class="cnt">${byGroup[g].length}</span></summary>${byGroup[g].map(browseRowHtml).join("")}</details>`;
+    });
+  }
+  box.innerHTML = html;
+}
+
+function renderCartSummary(){
+  const box = document.getElementById("cartSummary");
+  const btn = document.getElementById("submitBtn");
+  const n = cart.length;
+  if(btn) btn.textContent = n ? `Submit Request (${n} item${n > 1 ? "s" : ""})` : "Submit Request";
+  if(!box) return;
+  if(n === 0){ box.innerHTML = `<div class="empty-state" style="padding:12px 0;">Nothing added yet — tap <b>+ Add</b> on items above.</div>`; return; }
+  box.innerHTML = cart.map(c => {
+    const item = itemById(c.id);
+    if(!item) return "";
+    return `<div class="cs-line"><div><b>${escapeHtml(String(c.qty))} ${escapeHtml(c.unit || "")}</b> — ${escapeHtml(item.description)}</div><button type="button" class="qb" data-act="remove" data-id="${item.id}" title="Remove">&times;</button></div>`;
+  }).join("");
+}
+
+async function loadFavourites(boat){
+  favouriteBoat = boat || "";
+  favouriteIds = [];
+  if(!boat) return;
+  const { data: ts } = await sb.from("stock_transfers").select("id").eq("to_location", boat).order("created_at", { ascending: false }).limit(60);
+  const ids = (ts || []).map(t => t.id);
+  if(ids.length === 0) return;
+  const { data: lines } = await sb.from("stock_transfer_items").select("inventory_item_id").in("transfer_id", ids).limit(3000);
+  const counts = {};
+  (lines || []).forEach(l => { if(l.inventory_item_id) counts[l.inventory_item_id] = (counts[l.inventory_item_id] || 0) + 1; });
+  favouriteIds = Object.keys(counts).sort((a, b) => counts[b] - counts[a]).slice(0, 15);
+}
+
+function setCartQty(id, qty){
+  const e = cart.find(c => c.id === id);
+  if(!e) return;
+  if(!(qty > 0)){ cart = cart.filter(c => c.id !== id); } else { e.qty = qty; }
+}
 
 async function renderNewTransfer(){
   setTitle("Request Transfer");
   app.innerHTML = `<div class="card"><div class="empty-state">Loading item list…</div></div>`;
   await ensureInventoryLoaded();
 
-  if(newTransferRows.length === 0){ newTransferRows = [blankRow()]; }
+  browseDept = lsGet("sdl_st_dept");
+  browseSearch = "";
+  const savedBoat = lsGet("sdl_st_boat");
+  const savedName = lsGet("sdl_st_name");
 
   app.innerHTML = `
     <div id="msgArea"></div>
@@ -462,21 +616,29 @@ async function renderNewTransfer(){
       <label class="first">To (boat)</label>
       <select id="toLoc">
         <option value="">Select…</option>
-        ${TO_LOCATIONS.map(l => `<option value="${l}">${l}</option>`).join("")}
+        ${TO_LOCATIONS.map(l => `<option value="${l}" ${l === savedBoat ? "selected" : ""}>${l}</option>`).join("")}
       </select>
 
       <label>Requested by</label>
-      <input type="text" id="byWho" placeholder="Your name" />
+      <input type="text" id="byWho" placeholder="Your name" value="${escapeHtml(savedName)}" />
 
       <label>Date</label>
       <input type="date" id="transferDate" value="${todayISO()}" />
     </div>
 
     <div class="card">
-      <label class="first" style="margin-bottom:8px;">Items</label>
-      <div style="font-size:12px;color:#666;margin-bottom:8px;">Pick a stock category to narrow the item list, or leave it and it'll be set automatically once you find the item.</div>
-      <div id="itemRows"></div>
-      <button class="btn outline full" id="addRowBtn" type="button">+ Add another item</button>
+      <label class="first">What are you ordering for?</label>
+      <div class="chips" id="deptChips">
+        ${DEPARTMENTS.map(d => `<button type="button" class="chip ${browseDept === d ? "on" : ""}" data-dept="${d}">${d}</button>`).join("")}
+        <button type="button" class="chip ${browseDept === "" ? "on" : ""}" data-dept="">All items</button>
+      </div>
+      <input type="text" class="search-box" id="browseSearch" placeholder="Search by name…" autocomplete="off" style="margin-top:12px;margin-bottom:8px;" />
+      <div id="browseList"></div>
+    </div>
+
+    <div class="card">
+      <label class="first" style="margin-bottom:8px;">Your request</label>
+      <div id="cartSummary"></div>
     </div>
 
     <div class="card">
@@ -489,141 +651,67 @@ async function renderNewTransfer(){
     </div>
   `;
 
-  if(!document.getElementById("unitOptions")){
-    const dlUnit = document.createElement("datalist");
-    dlUnit.id = "unitOptions";
-    dlUnit.innerHTML = UNIT_SUGGESTIONS.map(u => `<option value="${u}"></option>`).join("");
-    document.body.appendChild(dlUnit);
-  }
+  renderBrowse();
+  renderCartSummary();
+  if(savedBoat){ loadFavourites(savedBoat).then(() => { if(currentScreen === "newTransfer") renderBrowse(); }); }
 
-  renderItemRows();
-  document.getElementById("addRowBtn").onclick = () => { newTransferRows.push(blankRow()); renderItemRows(); };
+  document.getElementById("toLoc").addEventListener("change", async (e) => {
+    lsSet("sdl_st_boat", e.target.value);
+    await loadFavourites(e.target.value);
+    renderBrowse();
+  });
+  document.getElementById("byWho").addEventListener("change", (e) => lsSet("sdl_st_name", e.target.value.trim()));
+
+  document.getElementById("deptChips").addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-dept]");
+    if(!chip) return;
+    browseDept = chip.dataset.dept;
+    lsSet("sdl_st_dept", browseDept);
+    document.querySelectorAll("#deptChips .chip").forEach(c => c.classList.toggle("on", c.dataset.dept === browseDept));
+    renderBrowse();
+  });
+  document.getElementById("browseSearch").addEventListener("input", (e) => { browseSearch = e.target.value; renderBrowse(); });
+
+  const onAction = (e) => {
+    const t = e.target.closest("[data-act]");
+    if(!t) return;
+    const id = t.dataset.id, act = t.dataset.act;
+    const item = itemById(id);
+    if(!item) return;
+    if(act === "add"){
+      if(!cart.some(c => c.id === id)) cart.push({ id, qty: 1, unit: item.unit || "" });
+      refreshRows(id);
+    } else if(act === "inc" || act === "dec"){
+      const c = cart.find(x => x.id === id); if(!c) return;
+      setCartQty(id, Number(c.qty) + (act === "inc" ? 1 : -1));
+      refreshRows(id);
+    } else if(act === "remove"){
+      cart = cart.filter(c => c.id !== id);
+      refreshRows(id);
+    }
+  };
+  document.getElementById("browseList").addEventListener("click", onAction);
+  document.getElementById("cartSummary").addEventListener("click", onAction);
+  document.getElementById("browseList").addEventListener("input", (e) => {
+    if(e.target.dataset.act !== "qty") return;
+    const c = cart.find(x => x.id === e.target.dataset.id);
+    if(c && Number(e.target.value) > 0){ c.qty = Number(e.target.value); renderCartSummary(); }
+  });
+  document.getElementById("browseList").addEventListener("change", (e) => {
+    const id = e.target.dataset.id;
+    if(e.target.dataset.act === "qty"){ setCartQty(id, Number(e.target.value)); refreshRows(id); }
+    else if(e.target.dataset.act === "unit"){
+      const c = cart.find(x => x.id === id);
+      if(c){ c.unit = e.target.value; renderCartSummary(); }
+    }
+  });
+
   document.getElementById("submitBtn").onclick = submitTransfer;
-}
-
-// Items shown for a row - narrowed to the chosen stock category if one's
-// been picked, otherwise the full list (so typing still works either way).
-function itemsForCategory(fromLoc){
-  return inventoryItems.filter(i => !i.discontinued && (!fromLoc || i.stock_group === fromLoc));
-}
-function itemDatalistOptions(fromLoc){
-  return itemsForCategory(fromLoc).map(i => `<option value="${escapeHtml(i.description)}"></option>`).join("");
-}
-
-// Builds the list of valid transfer-unit choices for a matched item: its
-// purchase unit, plus its alt unit (with price shown) if one is set.
-// Using a fixed dropdown instead of free text means the value always
-// matches exactly what's stored against the item - no case/typo mismatches
-// that would silently stop the $ value from calculating.
-function unitChoiceOptions(row){
-  const opts = [];
-  if(row.purchaseUnit) opts.push({ value: row.purchaseUnit, label: row.purchaseUnit });
-  if(row.altUnit && row.altUnit !== row.purchaseUnit){
-    const priceLabel = (row.altUnitPrice !== null && row.altUnitPrice !== undefined) ? ` ($${Number(row.altUnitPrice).toFixed(2)})` : "";
-    opts.push({ value: row.altUnit, label: `${row.altUnit}${priceLabel}` });
-  }
-  return opts;
-}
-
-function renderItemRows(){
-  const wrap = document.getElementById("itemRows");
-  wrap.innerHTML = newTransferRows.map((row, idx) => `
-    <div class="item-row" data-idx="${idx}">
-      ${newTransferRows.length > 1 ? `<button type="button" class="remove-row" data-remove="${idx}">&times;</button>` : ""}
-      <label class="first">From (stock category)</label>
-      <select class="item-from" data-idx="${idx}">
-        <option value="">Not sure — I'll pick the item first</option>
-        ${stockCategories().map(c => `<option value="${escapeHtml(c)}" ${c===row.fromLoc?"selected":""}>${escapeHtml(c)}</option>`).join("")}
-      </select>
-      <div id="itemCatHint-${idx}" style="font-size:11px;color:#666;margin-top:2px;">${row.fromLoc ? `Showing ${itemsForCategory(row.fromLoc).length} item(s) in ${escapeHtml(row.fromLoc)}. Can't find something? Clear the category above to search everything.` : ""}</div>
-
-      <label style="margin-top:10px;">Item</label>
-      <input type="text" list="itemOptions-${idx}" class="item-search" data-idx="${idx}" placeholder="Start typing an item name…" value="${escapeHtml(row.search)}" autocomplete="off" />
-      <datalist id="itemOptions-${idx}">${itemDatalistOptions(row.fromLoc)}</datalist>
-
-      <div class="qty-unit" style="margin-top:8px;">
-        <div>
-          <label style="margin:0 0 4px;">Quantity</label>
-          <input type="number" min="0" step="any" class="item-qty" data-idx="${idx}" value="${row.quantity}" />
-        </div>
-        <div>
-          <label style="margin:0 0 4px;">Unit for this transfer</label>
-          ${row.inventory_item_id ? `
-            <select class="item-unit" data-idx="${idx}">
-              ${unitChoiceOptions(row).map(o => `<option value="${escapeHtml(o.value)}" ${o.value===row.unit?"selected":""}>${escapeHtml(o.label)}</option>`).join("")}
-            </select>
-          ` : `
-            <input type="text" class="item-unit-placeholder" value="" placeholder="Pick an item first" disabled />
-          `}
-        </div>
-      </div>
-    </div>
-  `).join("");
-
-  wrap.querySelectorAll(".item-search").forEach(inp => {
-    inp.addEventListener("input", (e) => {
-      const idx = Number(e.target.dataset.idx);
-      const val = e.target.value;
-      newTransferRows[idx].search = val;
-      const match = inventoryItems.find(i => i.description.toLowerCase() === val.toLowerCase());
-      if(match){
-        newTransferRows[idx].inventory_item_id = match.id;
-        newTransferRows[idx].inventory_id = match.inventory_id;
-        newTransferRows[idx].description = match.description;
-        newTransferRows[idx].unit = match.unit;
-        newTransferRows[idx].purchaseUnit = match.unit;
-        newTransferRows[idx].altUnit = match.alt_unit || "";
-        newTransferRows[idx].altUnitPrice = match.alt_unit_price ?? null;
-        newTransferRows[idx].unit_price = match.unit_price;
-
-        // Every item already carries its own stock category - use it directly
-        // (not a guess), so requesters don't need to know where it's stored.
-        if(match.stock_group){ newTransferRows[idx].fromLoc = match.stock_group; }
-      } else {
-        newTransferRows[idx].inventory_item_id = null;
-        newTransferRows[idx].unit = "";
-        newTransferRows[idx].purchaseUnit = "";
-        newTransferRows[idx].altUnit = "";
-        newTransferRows[idx].altUnitPrice = null;
-      }
-      renderItemRows();
-      // restore focus/cursor after re-render
-      const refocused = wrap.querySelector(`.item-search[data-idx="${idx}"]`);
-      if(refocused){ refocused.focus(); refocused.setSelectionRange(val.length, val.length); }
-    });
-  });
-  wrap.querySelectorAll(".item-qty").forEach(inp => {
-    inp.addEventListener("input", (e) => {
-      newTransferRows[Number(e.target.dataset.idx)].quantity = e.target.value;
-    });
-  });
-  wrap.querySelectorAll("select.item-unit").forEach(sel => {
-    sel.addEventListener("change", (e) => {
-      newTransferRows[Number(e.target.dataset.idx)].unit = e.target.value;
-    });
-  });
-  wrap.querySelectorAll("select.item-from").forEach(sel => {
-    sel.addEventListener("change", (e) => {
-      const idx = Number(e.target.dataset.idx);
-      const fromLoc = e.target.value;
-      newTransferRows[idx].fromLoc = fromLoc;
-      // Narrow that row's item list live, without a full re-render (keeps focus put).
-      const dl = document.getElementById(`itemOptions-${idx}`);
-      if(dl) dl.innerHTML = itemDatalistOptions(fromLoc);
-      const hint = document.getElementById(`itemCatHint-${idx}`);
-      if(hint) hint.textContent = fromLoc ? `Showing ${itemsForCategory(fromLoc).length} item(s) in ${fromLoc}. Can't find something? Clear the category above to search everything.` : "";
-    });
-  });
-  wrap.querySelectorAll("[data-remove]").forEach(btn => {
-    btn.addEventListener("click", (e) => {
-      newTransferRows.splice(Number(e.target.dataset.remove), 1);
-      renderItemRows();
-    });
-  });
 }
 
 function showMsg(text, type){
   document.getElementById("msgArea").innerHTML = `<div class="msg ${type}">${escapeHtml(text)}</div>`;
+  window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 async function submitTransfer(){
@@ -632,21 +720,24 @@ async function submitTransfer(){
   const date = document.getElementById("transferDate").value;
   const notes = document.getElementById("notes").value.trim();
 
-  if(!toLoc){ showMsg("Please select a to location.", "error"); return; }
-  const validRows = newTransferRows.filter(r => r.inventory_item_id && Number(r.quantity) > 0);
-  if(validRows.length === 0){ showMsg("Add at least one item with a quantity greater than 0.", "error"); return; }
-  if(validRows.some(r => !r.fromLoc)){ showMsg("Please choose a stock category (From) for every item.", "error"); return; }
+  if(!toLoc){ showMsg("Please select a to location (boat).", "error"); return; }
+  const validRows = cart.map(c => ({ c, item: itemById(c.id) })).filter(x => x.item && Number(x.c.qty) > 0);
+  if(validRows.length === 0){ showMsg("Add at least one item first.", "error"); return; }
 
-  // Items can come from different stock categories, but each transfer record
-  // only has one From value - so group items by category and submit one
-  // request per category (all sharing the same To/date/requester/notes).
+  lsSet("sdl_st_boat", toLoc);
+  if(byWho) lsSet("sdl_st_name", byWho);
+
+  // Each transfer record has one From value (the item's stock category), so
+  // group items by category and submit one request per category (all sharing
+  // the same To/date/requester/notes).
   const groups = {};
-  validRows.forEach(r => { (groups[r.fromLoc] = groups[r.fromLoc] || []).push(r); });
+  validRows.forEach(x => { const g = x.item.stock_group || "Other"; (groups[g] = groups[g] || []).push(x); });
   const fromLocs = Object.keys(groups);
 
   const submitBtn = document.getElementById("submitBtn");
   submitBtn.disabled = true;
   submitBtn.textContent = "Submitting…";
+  const resetBtn = () => { submitBtn.disabled = false; renderCartSummary(); };
 
   const summaries = [];
   for(const fromLoc of fromLocs){
@@ -662,39 +753,35 @@ async function submitTransfer(){
 
     if(tErr){
       showMsg(`Could not save request for ${fromLoc}: ${tErr.message}${summaries.length ? " (earlier request(s) were already saved: " + summaries.join(", ") + ")" : ""}`, "error");
-      submitBtn.disabled = false;
-      submitBtn.textContent = "Submit Request";
+      resetBtn();
       return;
     }
 
-    const lines = rows.map(r => ({
+    const lines = rows.map(({ c, item }) => ({
       transfer_id: transfer.id,
-      inventory_item_id: r.inventory_item_id,
-      inventory_id: r.inventory_id,
-      description: r.description,
-      unit: r.unit,
-      purchase_unit: r.purchaseUnit || r.unit,
-      alt_unit: r.altUnit || null,
-      alt_unit_price: r.altUnitPrice ?? null,
-      unit_price: r.unit_price,
-      quantity: Number(r.quantity)
+      inventory_item_id: item.id,
+      inventory_id: item.inventory_id,
+      description: item.description,
+      unit: c.unit || item.unit,
+      purchase_unit: item.unit || c.unit,
+      alt_unit: item.alt_unit || null,
+      alt_unit_price: item.alt_unit_price ?? null,
+      unit_price: item.unit_price,
+      quantity: Number(c.qty)
     }));
 
     const { error: lErr } = await sb.from("stock_transfer_items").insert(lines);
     if(lErr){
       showMsg(`Request for ${fromLoc} saved, but its items failed to save: ${lErr.message}`, "error");
-      submitBtn.disabled = false;
-      submitBtn.textContent = "Submit Request";
+      resetBtn();
       return;
     }
 
     summaries.push(`${lines.length} item(s) from ${fromLoc}`);
   }
 
+  cart = [];
   submitBtn.disabled = false;
-  submitBtn.textContent = "Submit Request";
-
-  newTransferRows = [blankRow()];
   const plural = fromLocs.length > 1 ? `${fromLocs.length} requests submitted` : "Request submitted";
   showMsg(`${plural} — ${summaries.join(", ")} to ${toLoc}. Store staff will review under Pending Requests.`, "success");
 
@@ -704,9 +791,10 @@ async function submitTransfer(){
     `There is a new request on the Stock Transfer app: ${summaries.join(", ")} to ${toLoc}, requested by ${byWho || "someone"} for ${fmtDateNZ(date)}. Notes: ${notes || "(none)"}. Please open the Stock Transfer app and go to Pending Requests to review it.`
   );
 
-  document.getElementById("byWho").value = "";
   document.getElementById("notes").value = "";
-  renderItemRows();
+  loadFavourites(toLoc).then(() => { if(currentScreen === "newTransfer"){ renderBrowse(); } });
+  renderBrowse();
+  renderCartSummary();
 }
 
 /* ================= PENDING REQUESTS SCREEN (store staff) ================= */
