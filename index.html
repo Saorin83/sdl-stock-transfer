@@ -258,6 +258,15 @@
   .pending-card .date-row input{width:auto;padding:6px;}
   .pending-card .date-row .changed{color:#8a5a00;font-size:12px;}
   .store-note{min-height:50px;}
+  .add-item-box{margin-top:10px;padding-top:8px;border-top:1px dashed var(--border);}
+  .add-item-box .add-search{width:100%;}
+  .add-results{margin-top:4px;}
+  .add-results button{display:block;width:100%;text-align:left;background:#fff;border:1px solid var(--border);border-radius:6px;padding:8px;margin-top:4px;font-size:13px;cursor:pointer;}
+  .add-results .muted{font-size:12px;color:#888;}
+  .pending-line.added{background:#f3faf6;}
+  .pending-line .added-tag{font-size:11px;color:#12684a;font-weight:700;}
+  .pending-line .sub-btn{background:none;border:1px solid var(--border);border-radius:6px;font-size:12px;padding:4px 8px;cursor:pointer;color:#192E3C;}
+  .pending-line .rm-added{background:none;border:none;color:#910035;font-size:18px;cursor:pointer;padding:0 4px;}
   .decline-reason-box{margin-top:10px;}
   .empty-state{text-align:center;color:#888;padding:30px 10px;font-size:14px;}
   .save-hint{font-size:11px;color:#12684a;margin-left:4px;}
@@ -825,10 +834,19 @@ async function loadPending(){
 }
 
 let pendingCache = [];
+// Items the store person adds to a request from the requester's notes. Kept on
+// screen only until Accept & Complete, then saved as new lines (removing one
+// before Accept never touches the database).
+let pendingAdded = {};
+let addedSeq = 0;
+let pendingSubFor = {};   // transferId -> description of the line being substituted
 
 async function renderPendingRequests(){
   setTitle("Pending Requests");
   app.innerHTML = `<div class="card"><div class="empty-state">Loading…</div></div>`;
+  pendingAdded = {};
+  pendingSubFor = {};
+  try{ await ensureInventoryLoaded(); }catch(e){ console.warn(e); }
   pendingCache = await loadPending();
   renderPendingList();
 }
@@ -864,9 +882,16 @@ function renderPendingList(){
             ? `<select class="actual-unit" data-unit-id="${l.id}" data-transfer="${t.id}">${units.map(u => `<option value="${escapeHtml(u)}" ${normUnit(u) === normUnit(l.unit) ? "selected" : ""}>${escapeHtml(u)}</option>`).join("")}</select>`
             : `<span class="req-qty">${escapeHtml(l.unit||"")}</span>`}
           <span class="line-val" data-val-id="${l.id}"></span>
+          <button type="button" class="sub-btn" data-sub-line="${l.id}" data-transfer="${t.id}">Substitute</button>
           <div class="line-hint" data-hint-id="${l.id}"></div>
         </div>`;
       }).join("")}
+      <div data-added-box="${t.id}"></div>
+      <div class="add-item-box">
+        <label class="first">Add an item from the notes (${escapeHtml(t.from_location)} items)</label>
+        <input type="text" class="add-search" data-add-search="${t.id}" placeholder="Search item name or ID" autocomplete="off" />
+        <div class="add-results" data-add-results="${t.id}"></div>
+      </div>
       <label class="first" style="margin-top:12px;">Note to requester (optional)</label>
       <textarea class="store-note" data-note-id="${t.id}" placeholder="e.g. Sent 1 crate = 9.4 KG. Changed date to 31/12."></textarea>
       <label class="first" style="margin-top:12px;">Your name (store staff)</label>
@@ -888,6 +913,26 @@ function renderPendingList(){
   pendingCache.forEach(t => {
     t.lines.forEach(l => updatePendingLine(t, l));
     updatePendingDate(t);
+    renderAddedLines(t);
+  });
+  document.querySelectorAll("[data-sub-line]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const t = pendingCache.find(x => x.id === btn.dataset.transfer);
+      const l = t && t.lines.find(x => String(x.id) === String(btn.dataset.subLine));
+      if(!l) return;
+      // Send none of the requested item and pick what goes instead.
+      const q = document.querySelector(`[data-actual-id="${l.id}"]`);
+      if(q){ q.value = 0; updatePendingLine(t, l); }
+      pendingSubFor[t.id] = l.description;
+      const s = document.querySelector(`[data-add-search="${t.id}"]`);
+      if(s){ s.placeholder = `Search the substitute for ${l.description}`; s.focus(); }
+    });
+  });
+  document.querySelectorAll("[data-add-search]").forEach(el => {
+    el.addEventListener("input", () => {
+      const t = pendingCache.find(x => x.id === el.dataset.addSearch);
+      if(t) renderAddResults(t, el.value);
+    });
   });
   document.querySelectorAll(".actual-qty[data-transfer], .actual-unit[data-transfer]").forEach(el => {
     const handler = () => {
@@ -952,6 +997,71 @@ function updatePendingLine(t, l){
     hintEl.textContent = "";
   }
 }
+function addedLineFor(item){
+  // Same shape as a requested line, so the value is worked out the same way.
+  return {
+    id: "add" + (++addedSeq), added: true, item,
+    description: item.description, inventory_id: item.inventory_id,
+    unit: item.unit, purchase_unit: item.unit, unit_price: item.unit_price,
+    alt_unit: item.alt_unit || null, alt_unit_price: item.alt_unit_price ?? null,
+    quantity: 1
+  };
+}
+function renderAddResults(t, q){
+  const box = document.querySelector(`[data-add-results="${t.id}"]`);
+  if(!box) return;
+  q = String(q || "").trim().toLowerCase();
+  if(q.length < 2){ box.innerHTML = ""; return; }
+  // Only items from this request's stock category, so the From location stays as it is.
+  const list = inventoryItems.filter(i => !i.discontinued && (i.stock_group || "Other") === t.from_location &&
+    (String(i.description||"").toLowerCase().includes(q) || String(i.inventory_id||"").toLowerCase().includes(q))).slice(0, 8);
+  box.innerHTML = list.length
+    ? list.map(i => `<button type="button" data-add-pick="${i.id}">${escapeHtml(i.description)} <span class="muted">${escapeHtml(i.inventory_id||"")} · ${escapeHtml(i.unit||"")}</span></button>`).join("")
+    : `<div class="muted">No ${escapeHtml(t.from_location)} item matches. Items from another category need their own request.</div>`;
+  box.querySelectorAll("[data-add-pick]").forEach(b => b.addEventListener("click", () => {
+    const item = itemById(b.dataset.addPick);
+    if(!item) return;
+    const nl = addedLineFor(item);
+    if(pendingSubFor[t.id]){ nl.subFor = pendingSubFor[t.id]; delete pendingSubFor[t.id]; }
+    (pendingAdded[t.id] = pendingAdded[t.id] || []).push(nl);
+    const s = document.querySelector(`[data-add-search="${t.id}"]`);
+    if(s){ s.value = ""; s.placeholder = "Search item name or ID"; }
+    box.innerHTML = "";
+    renderAddedLines(t);
+  }));
+}
+function renderAddedLines(t){
+  const box = document.querySelector(`[data-added-box="${t.id}"]`);
+  if(!box) return;
+  const lines = pendingAdded[t.id] || [];
+  box.innerHTML = lines.map(l => {
+    const units = pendingUnitChoices(l);
+    return `
+    <div class="pending-line added" data-line="${l.id}">
+      <div class="name">${escapeHtml(l.description)} <div class="added-tag">${l.subFor ? "Substitute for " + escapeHtml(l.subFor) : "Added by store"}</div></div>
+      <input type="number" min="0" step="any" class="actual-qty" data-actual-id="${l.id}" value="${l.quantity}" />
+      ${units.length > 1
+        ? `<select class="actual-unit" data-unit-id="${l.id}">${units.map(u => `<option value="${escapeHtml(u)}">${escapeHtml(u)}</option>`).join("")}</select>`
+        : `<span class="req-qty">${escapeHtml(l.unit||"")}</span>`}
+      <span class="line-val" data-val-id="${l.id}"></span>
+      <button type="button" class="rm-added" data-rm-added="${l.id}" title="Remove">&times;</button>
+    </div>`;
+  }).join("");
+  lines.forEach(l => {
+    const upd = () => {
+      const r = readPendingLine(l);
+      const valEl = document.querySelector(`[data-val-id="${l.id}"]`);
+      const v = isNaN(r.qty) ? null : lineValue({ ...l, unit: r.unit, actual_quantity: r.qty });
+      if(valEl) valEl.textContent = v === null ? "" : fmtMoney(v);
+    };
+    box.querySelectorAll(`[data-actual-id="${l.id}"], [data-unit-id="${l.id}"]`).forEach(el => { el.addEventListener("input", upd); el.addEventListener("change", upd); });
+    upd();
+  });
+  box.querySelectorAll("[data-rm-added]").forEach(b => b.addEventListener("click", () => {
+    pendingAdded[t.id] = (pendingAdded[t.id] || []).filter(x => x.id !== b.dataset.rmAdded);
+    renderAddedLines(t);
+  }));
+}
 function updatePendingDate(t){
   const el = document.querySelector(`[data-date-id="${t.id}"]`);
   const note = document.querySelector(`[data-date-note="${t.id}"]`);
@@ -974,6 +1084,9 @@ async function completePending(transferId){
   const lineInfo = t.lines.map(l => ({ l, ...readPendingLine(l) }));
   const bad = lineInfo.find(x => isNaN(x.qty) || x.qty < 0);
   if(bad){ alert(`Please enter a quantity of 0 or more for ${bad.l.description}.`); return; }
+  const addedInfo = (pendingAdded[transferId] || []).map(l => ({ l, ...readPendingLine(l) }));
+  const badAdded = addedInfo.find(x => isNaN(x.qty) || x.qty <= 0);
+  if(badAdded){ alert(`Please enter a quantity for ${badAdded.l.description}, or remove it with the ×.`); return; }
 
   const nowIso = new Date().toISOString();
   const updates = lineInfo.map(x => {
@@ -989,6 +1102,30 @@ async function completePending(transferId){
   const results = await Promise.all(updates);
   const failedLine = results.find(r => r.error);
   if(failedLine){ alert("Could not update item quantities: " + failedLine.error.message); return; }
+
+  if(addedInfo.length){
+    // New lines for items the requester only wrote in the notes. Requested
+    // quantity is 0 because they weren't on the original request.
+    const newLines = addedInfo.map(x => ({
+      transfer_id: transferId,
+      inventory_item_id: x.l.item.id,
+      inventory_id: x.l.item.inventory_id,
+      description: x.l.item.description,
+      unit: x.unit,
+      purchase_unit: x.l.item.unit || x.unit,
+      alt_unit: x.l.item.alt_unit || null,
+      alt_unit_price: x.l.item.alt_unit_price ?? null,
+      unit_price: x.l.item.unit_price,
+      quantity: 0,
+      actual_quantity: x.qty,
+      added_by: staffName,
+      line_notes: x.l.subFor ? `Substitute for ${x.l.subFor}` : "Added by store from the notes",
+      corrected_by: staffName,
+      corrected_at: nowIso
+    }));
+    const { error: aErr } = await sb.from("stock_transfer_items").insert(newLines);
+    if(aErr){ alert("Could not add the extra item(s): " + aErr.message); return; }
+  }
 
   const tUpd = {
     status: "completed",
@@ -1010,14 +1147,16 @@ async function completePending(transferId){
   const extra = [
     dateChanged ? `Date corrected from ${fmtDateNZ(t.transfer_date)} to ${fmtDateNZ(newDate)}.` : "",
     changedLines ? `${changedLines} line(s) had the quantity or unit corrected by the store.` : "",
+    addedInfo.length ? `${addedInfo.length} item(s) added or substituted by the store.` : "",
     storeNote ? `Store note: ${storeNote}` : ""
   ].filter(Boolean).join(" ");
   sendNotification(
     NOTIFY_COMPLETED_EMAIL,
     `New export file available on the Stock Transfer app — ${t.from_location} to ${t.to_location}`,
-    `There is a new export file available on the Stock Transfer app: ${t.lines.length} item(s) sent from ${t.from_location} to ${t.to_location} on ${fmtDateNZ(newDate)}, completed by ${staffName}. ${extra} Please open the Stock Transfer app and go to Transfer History to export the CSV.`
+    `There is a new export file available on the Stock Transfer app: ${t.lines.length + addedInfo.length} item(s) sent from ${t.from_location} to ${t.to_location} on ${fmtDateNZ(newDate)}, completed by ${staffName}. ${extra} Please open the Stock Transfer app and go to Transfer History to export the CSV.`
   );
 
+  delete pendingAdded[transferId];
   pendingCache = pendingCache.filter(x => x.id !== transferId);
   renderPendingList();
 }
@@ -1166,7 +1305,7 @@ function renderHistoryList(){
         <table class="lines">
           <tr><th>Item</th><th>Requested</th><th>Actual</th><th>Unit</th><th>Value</th></tr>
           ${t.lines.map(l => { const v = lineValue(l); return `<tr>
-            <td>${escapeHtml(l.description)}</td>
+            <td>${escapeHtml(l.description)}${l.added_by ? `<br><span style="color:#12684a;font-size:11px;">${escapeHtml(l.line_notes || "added by store")} (${escapeHtml(l.added_by)})</span>` : ""}</td>
             <td>${l.quantity}</td>
             <td>${l.actual_quantity ?? "—"}</td>
             <td>${escapeHtml(lineUnit(l)||"")}${lineUnit(l) !== l.unit ? `<br><span style="color:#8a5a00;font-size:11px;">requested as ${escapeHtml(l.unit||"")}</span>` : ""}${l.purchase_unit && l.purchase_unit !== lineUnit(l) ? `<br><span style="color:#888;font-size:11px;">purchased as ${escapeHtml(l.purchase_unit)}</span>` : ""}</td>
@@ -1231,10 +1370,10 @@ async function bulkDeleteSelected(){
 }
 
 function exportCsv(transfers){
-  const rows = [["Date","From","To","Requested by","Status","Completed/Declined by","Item","Inventory ID","Requested Qty","Actual Qty","Transfer Unit","Purchase Unit","Unit Price","Line Value","Notes","Decline Reason","Requested Unit","Original Date","Store Note","Corrected By"]];
+  const rows = [["Date","From","To","Requested by","Status","Completed/Declined by","Item","Inventory ID","Requested Qty","Actual Qty","Transfer Unit","Purchase Unit","Unit Price","Line Value","Notes","Decline Reason","Requested Unit","Original Date","Store Note","Corrected By","Added By Store","Line Note"]];
   transfers.forEach(t => {
     if(t.lines.length === 0){
-      rows.push([fmtDateNZ(t.transfer_date), t.from_location, t.to_location, t.transferred_by||"", t.status, t.completed_by||"", "", "", "", "", "", "", "", "", t.notes||"", t.decline_reason||"", "", t.original_transfer_date ? fmtDateNZ(t.original_transfer_date) : "", t.store_note||"", t.date_corrected_by||""]);
+      rows.push([fmtDateNZ(t.transfer_date), t.from_location, t.to_location, t.transferred_by||"", t.status, t.completed_by||"", "", "", "", "", "", "", "", "", t.notes||"", t.decline_reason||"", "", t.original_transfer_date ? fmtDateNZ(t.original_transfer_date) : "", t.store_note||"", t.date_corrected_by||"", "", ""]);
     }
     t.lines.forEach(l => {
       const v = lineValue(l);
@@ -1243,7 +1382,8 @@ function exportCsv(transfers){
         l.description, l.inventory_id||"", l.quantity, l.actual_quantity ?? "", lineUnit(l)||"", l.purchase_unit||"",
         l.unit_price||"", v === null ? "unknown (no unit conversion set)" : v.toFixed(2), t.notes||"", t.decline_reason||"",
         l.unit||"", t.original_transfer_date ? fmtDateNZ(t.original_transfer_date) : "", t.store_note||"",
-        [l.corrected_by, t.date_corrected_by].filter(Boolean).filter((v,i,a) => a.indexOf(v) === i).join(", ")
+        [l.corrected_by, t.date_corrected_by].filter(Boolean).filter((v,i,a) => a.indexOf(v) === i).join(", "),
+        l.added_by||"", l.line_notes||""
       ]);
     });
   });
